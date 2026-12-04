@@ -156,6 +156,22 @@ target_compile_features(scalable_ccd PUBLIC cxx_std_17)
 # CUDA
 # ==============================================================================
 if(SCALABLE_CCD_WITH_CUDA)
+  # Pick the architectures before enable_language(CUDA), which gives
+  # CMAKE_CUDA_ARCHITECTURES a default of its own when none is set. A parent
+  # project that already chose its architectures (for example, one that ships
+  # binaries for GPUs other than the build machine's) keeps them.
+  set(SCALABLE_CCD_DETECT_CUDA_ARCHITECTURES OFF)
+  if(DEFINED SCALABLE_CCD_CUDA_ARCHITECTURES)
+    message(STATUS "SCALABLE_CCD_CUDA_ARCHITECTURES was specified, skipping auto-detection")
+    set(CMAKE_CUDA_ARCHITECTURES ${SCALABLE_CCD_CUDA_ARCHITECTURES})
+  elseif(DEFINED CMAKE_CUDA_ARCHITECTURES)
+    message(STATUS "CMAKE_CUDA_ARCHITECTURES was specified, skipping auto-detection")
+  elseif(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.24.0")
+    set(CMAKE_CUDA_ARCHITECTURES "native")
+  else()
+    set(SCALABLE_CCD_DETECT_CUDA_ARCHITECTURES ON)
+  endif()
+
   include(CheckLanguage)
   check_language(CUDA)
 
@@ -170,12 +186,7 @@ if(SCALABLE_CCD_WITH_CUDA)
   # other libraries and executables.
   set_target_properties(scalable_ccd PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
 
-  if(DEFINED SCALABLE_CCD_CUDA_ARCHITECTURES)
-    message(STATUS "CUDA_ARCHITECTURES was specified, skipping auto-detection")
-    set(CMAKE_CUDA_ARCHITECTURES ${SCALABLE_CCD_CUDA_ARCHITECTURES})
-  elseif(${CMAKE_VERSION} VERSION_GREATER_EQUAL "3.24.0")
-    set(CMAKE_CUDA_ARCHITECTURES "native")
-  else()
+  if(SCALABLE_CCD_DETECT_CUDA_ARCHITECTURES)
     include(FindCUDA/select_compute_arch)
     CUDA_DETECT_INSTALLED_GPUS(CUDA_ARCH_LIST)
     string(STRIP "${CUDA_ARCH_LIST}" CUDA_ARCH_LIST)
