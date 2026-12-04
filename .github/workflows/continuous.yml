@@ -121,12 +121,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # ubuntu-latest is now 26.04, and NVIDIA's apt repository for it has no
+        # cuda-nvcc-13-2, so the Linux job stays on 24.04.
+        os: [ubuntu-24.04, windows-latest]
         config:
           - Debug
           # - Release # cannot run multiple cuda-toolkit jobs in parallel
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             name: Linux
             cuda_subpackages: '["nvcc"]'
           - os: windows-latest
@@ -176,11 +178,14 @@ jobs:
           sub-packages: ${{ matrix.cuda_subpackages }}
           method: 'network'
 
+      # TODO: Remove the toolset pin when CUDA 13.2.0 works with the default MSVC
+      # (14.52 at the time of writing, where cudafe++ crashes).
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+          toolset: '14.44'
 
       - name: Get number of CPU cores
         uses: SimenB/github-actions-cpu-cores@v2
