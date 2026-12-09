@@ -70,3 +70,60 @@ TEST_CASE("Test CUDA narrow phase", "[gpu][cuda][narrow_phase]")
     profiler().print();
 #endif
 }
+// The narrow phase recenters and pow2-rescales every query before computing
+// its numerical-error bound (see normalize_query), so the result must not
+// depend on where the scene sits or on a power-of-two unit change. Without
+// the normalization, the error bound grows cubically with the coordinate
+// magnitudes: at an offset of 1e4 diagonals it exceeds the scene size and
+// every query degenerates to toi = 0.
+TEST_CASE(
+    "Test CUDA narrow phase translation/scale invariance",
+    "[gpu][cuda][narrow_phase][invariance]")
+{
+    using namespace scalable_ccd;
+    using namespace scalable_ccd::cuda;
+
+    const fs::path data(SCALABLE_CCD_DATA_DIR);
+
+    Eigen::MatrixXd vertices_t0, vertices_t1;
+    Eigen::MatrixXi edges, faces;
+    parse_mesh(
+        data / "cloth-ball" / "frames" / "cloth_ball92.ply",
+        data / "cloth-ball" / "frames" / "cloth_ball93.ply", vertices_t0,
+        vertices_t1, faces, edges);
+
+    const double diag = (vertices_t0.colwise().maxCoeff()
+                         - vertices_t0.colwise().minCoeff())
+                            .norm();
+
+    const double translation = GENERATE(0.0, 1e4);
+    const double scaling = GENERATE(1.0, 1048576.0 /* 2^20 */);
+    CAPTURE(translation, scaling);
+
+    Eigen::MatrixXd V0 =
+        (vertices_t0.array() + translation * diag).matrix() * scaling;
+    Eigen::MatrixXd V1 =
+        (vertices_t1.array() + translation * diag).matrix() * scaling;
+
+    constexpr bool allow_zero_toi = true;
+    constexpr int max_iterations = -1;
+    constexpr Scalar memory_limit_GB = 0;
+    // The co-domain tolerance and minimum separation are world-space
+    // lengths, so they scale with the scene.
+    const Scalar min_distance = 0 * scaling;
+    const Scalar tolerance = 1e-6 * scaling;
+
+#ifdef SCALABLE_CCD_TOI_PER_QUERY
+    std::vector<std::tuple<int, int, Scalar>> collisions;
+#endif
+
+    const Scalar toi =
+        ccd(V0, V1, edges, faces, min_distance, max_iterations, tolerance,
+            allow_zero_toi,
+#ifdef SCALABLE_CCD_TOI_PER_QUERY
+            collisions,
+#endif
+            memory_limit_GB);
+
+    CHECK(toi == Catch::Approx(3.814697265625e-06));
+}

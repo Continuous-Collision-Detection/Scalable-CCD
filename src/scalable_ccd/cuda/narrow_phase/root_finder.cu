@@ -10,6 +10,7 @@
 #include <scalable_ccd/cuda/utils/device_variable.cuh>
 #include <scalable_ccd/utils/logger.hpp>
 
+#include <limits>
 #include <vector>
 
 namespace scalable_ccd::cuda {
@@ -47,6 +48,11 @@ namespace {
 
     __device__ void compute_face_vertex_tolerance(CCDData& data_in)
     {
+        // The query was normalized by data_in.scale (see normalize_query);
+        // the co-domain tolerance is in world units, so it scales with it.
+        const Scalar co_domain_tolerance =
+            CONFIG.co_domain_tolerance * data_in.scale;
+
         const Vector3 p000 = data_in.v0s - data_in.v1s;
         const Vector3 p001 = data_in.v0s - data_in.v3s;
         const Vector3 p011 =
@@ -58,16 +64,21 @@ namespace {
             data_in.v0e - (data_in.v2e + data_in.v3e - data_in.v1e);
         const Vector3 p110 = data_in.v0e - data_in.v2e;
 
-        data_in.tol[0] = CONFIG.co_domain_tolerance
+        data_in.tol[0] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p001, p011, p010, p100, p101, p111, p110));
-        data_in.tol[1] = CONFIG.co_domain_tolerance
+        data_in.tol[1] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p100, p101, p001, p010, p110, p111, p011));
-        data_in.tol[2] = CONFIG.co_domain_tolerance
+        data_in.tol[2] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p100, p110, p010, p001, p101, p111, p011));
     }
 
     __device__ void compute_edge_edge_tolerance(CCDData& data_in)
     {
+        // The query was normalized by data_in.scale (see normalize_query);
+        // the co-domain tolerance is in world units, so it scales with it.
+        const Scalar co_domain_tolerance =
+            CONFIG.co_domain_tolerance * data_in.scale;
+
         // WARNING: This differs from the original implementation in
         // Tight-Inclusion! This may be a bug, but results in better accuracy.
         const Vector3 p000 = data_in.v0s - data_in.v2s;
@@ -79,11 +90,11 @@ namespace {
         const Vector3 p110 = data_in.v1e - data_in.v2e;
         const Vector3 p111 = data_in.v1e - data_in.v3e;
 
-        data_in.tol[0] = CONFIG.co_domain_tolerance
+        data_in.tol[0] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p001, p011, p010, p100, p101, p111, p110));
-        data_in.tol[1] = CONFIG.co_domain_tolerance
+        data_in.tol[1] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p001, p011, p010, p100, p101, p111, p110));
-        data_in.tol[2] = CONFIG.co_domain_tolerance
+        data_in.tol[2] = co_domain_tolerance
             / (3 * max_Linf_4(p000, p100, p101, p001, p010, p110, p111, p011));
     }
 
@@ -131,7 +142,16 @@ namespace {
                                 .cwiseMax(data_in.v3e.cwiseAbs())
                                 .cwiseMax(Vector3::Ones());
 
-        data_in.err = max.array() * max.array() * max.array() * filter;
+        // Evaluation rounding bound, plus an allowance for the half-ulp
+        // input rounding that normalize_query's recentering introduces: the
+        // co-domain function is an affine combination of the input points
+        // whose coefficient magnitudes sum to at most 2 over the domain, so
+        // a per-coordinate perturbation of eps/2 shifts it by at most eps
+        // per axis (doubled here for headroom).
+        constexpr Scalar recenter_allowance =
+            2 * std::numeric_limits<Scalar>::epsilon();
+        data_in.err = max.array() * max.array() * max.array() * filter
+            + recenter_allowance * max.array();
     }
 
     __device__ Vector3
@@ -264,6 +284,12 @@ __global__ void compute_tolerance(CCDData* data, const int query_size)
     if (tx >= query_size)
         return;
 
+    // Recenter and pow2-rescale the query so the numerical-error bound is
+    // evaluated on coordinates of magnitude <= 1 (see normalize_query). Done
+    // here rather than in add_data to keep the register footprint of that
+    // kernel (launched with large blocks) unchanged.
+    normalize_query(data[tx]);
+
     if constexpr (is_vf) {
         compute_face_vertex_tolerance(data[tx]);
     } else {
@@ -340,7 +366,8 @@ ccd_kernel(CCDBuffer* const buffer, CCDData* const data, Scalar* const toi)
         }
 
         // Condition 3: real tolerance is smaller than the int tolerance
-        if (true_tol <= CONFIG.co_domain_tolerance
+        // (the width is in the query's local units; see normalize_query)
+        if (true_tol <= CONFIG.co_domain_tolerance * data_in.scale
             && (CONFIG.allow_zero_toi || min_t > 0)) {
             atomicMin(toi, min_t);
 #ifdef SCALABLE_CCD_TOI_PER_QUERY
