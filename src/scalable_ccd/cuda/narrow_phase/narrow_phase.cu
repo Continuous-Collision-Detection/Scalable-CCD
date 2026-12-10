@@ -8,6 +8,7 @@
 
 #include <thrust/host_vector.h>
 #include <thrust/copy.h>
+#include <thrust/distance.h>
 
 namespace scalable_ccd::cuda {
 
@@ -164,6 +165,7 @@ void narrow_phase(
                     thrust::raw_pointer_cast(d_overlaps.data()) + start_id,
                     n_queries_to_process, ms,
                     thrust::raw_pointer_cast(d_ccd_data.data()));
+                gpuErrchk(cudaGetLastError());
                 gpuErrchk(cudaDeviceSynchronize());
             }
 
