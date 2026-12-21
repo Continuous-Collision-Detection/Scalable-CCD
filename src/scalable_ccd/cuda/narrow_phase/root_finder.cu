@@ -299,14 +299,10 @@ ccd_kernel(CCDBuffer* const buffer, CCDData* const data, Scalar* const toi)
         return;
     }
 
-    // Check if exceeds max checks
-    if (CONFIG.max_iter >= 0 && data_in.nbr_checks > CONFIG.max_iter) {
-        return;
-    }
     // Abort the level if its children could overflow the buffer: a level of m
     // domains can push up to 2m children, so m + 2m must fit in capacity - 1.
     // The overflow flag makes the narrow phase rerun with a larger buffer.
-    else if (buffer->starting_size() > (buffer->capacity() - 1) / 3) {
+    if (buffer->starting_size() > (buffer->capacity() - 1) / 3) {
         atomicCAS(&buffer->m_overflow_flag, 0, 1);
         return;
     }
@@ -349,6 +345,17 @@ ccd_kernel(CCDBuffer* const buffer, CCDData* const data, Scalar* const toi)
             return;
         }
 
+        // Condition 4: the query ran out of checks. As the CPU Tight Inclusion
+        // does, we report this domain's start time; dropping the domain would
+        // drop the query's root with it and report no collision.
+        if (CONFIG.max_iter >= 0 && data_in.nbr_checks > CONFIG.max_iter) {
+            atomicMin(toi, min_t);
+#ifdef SCALABLE_CCD_TOI_PER_QUERY
+            atomicMin(&data[domain_in.query_id].toi, min_t);
+#endif
+            return;
+        }
+
         // Get the next dimension to split
         const int split = split_dimension(data_in, widths);
 
@@ -361,7 +368,7 @@ ccd_kernel(CCDBuffer* const buffer, CCDData* const data, Scalar* const toi)
 #endif
             buffer);
 
-        // Condition 4 (rare): the interval is too small that overflow happens
+        // Condition 5 (rare): the interval is too small that overflow happens
         if (sure_in) {
             atomicMin(toi, min_t);
 #ifdef SCALABLE_CCD_TOI_PER_QUERY
